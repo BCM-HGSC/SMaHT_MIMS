@@ -1,6 +1,7 @@
+# README
 # Workflow
 
-1. Intersect adotto to the hard regions
+1. Intersect adotto TR catalog to the MIMS evaluatable regions
     adotto must be fully inside and I want to keep the adotto boundaries
 ```
 # Adotto regions that are evaluatable over MIMS
@@ -17,5 +18,7 @@ python make_tr_benchmark.py
 ```
 
 
-# Writeup
+# Description
+
+We used the HapMap Mix from SMaHT to create a tandem repeats benchmark
 
