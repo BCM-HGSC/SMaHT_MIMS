@@ -1,6 +1,6 @@
 import re
 from functools import partial
-
+import joblib
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
@@ -113,36 +113,33 @@ def process_region(item, m_name):
             })
     return rows
 
+def should_check(seqs):
+    """
+    Returns True if there's at least a MIN_DIFF in lengths between the longest/shortest allele
+    and HG005 has two alleles that are homozygous
+    """
+    lens = sorted([len(s) for n,s in seqs.items() if not n.startswith('ref')])
+    size_change = (lens[-1] - lens[0]) >= MIN_DIFF
+
+    keys = [_ for _ in seqs.keys() if _.startswith("HG005")]
+    is_homozygous = len(keys) == 2 and len(seqs[keys[0]]) == len(seqs[keys[1]])
+    return size_change and is_homozygous
 
 if __name__ == '__main__':
     reference = "/Users/English/code/references/grch38/GRCh38_1kg_mainchrs.fa"
     regions = parse_regions("/Users/English/code/SMaHT_MIMS/tr_bench/bench_regions.bed")
     # Take the original alignments
-    vcfs = ["/Users/English/code/SMaHT_MIMS/tr_bench/smaht.variants.unphab.vcf.gz"]
+    vcfs = ["smaht.single.nophab.vcf.gz"]
 
 
     vcf2hap = VCFtoHaplotypes(reference, vcfs)
     vcf2hap.set_regions(regions, buff=0)
+    # For re-running, switch comments below
     haps = vcf2hap.build_all()
-    
-    # Drop trivial regions here, so they're never sent to a worker
-    tasks = [
-        (region, seq_dict)
-        for region, seq_dict in haps.items()
-        if len({len(s) for s in seq_dict.values()}) > 1
-        ]#[:100]
-
-    results = thread_map(
-        partial(process_region, m_name='unk'),
-        tasks,
-        max_workers=N_WORKERS,
-        #chunksize=max(1, len(tasks) // (N_WORKERS * 20)),
-    )
-    data = pd.DataFrame([row for rows in results for row in rows])
-    data.to_csv("MIMS.TR.bench_loci.tsv.gz", sep='\t', index=False)
+    joblib.dump(haps, 'haps.jl')
+    #haps = joblib.load('haps.jl')
 
     # Make True Negative Regions
-    # germline alleles?
     TNs = []
     for k, v in haps.items():
         germ_l = set()
@@ -172,8 +169,13 @@ if __name__ == '__main__':
             TNs.append([k, status, expcon, ",".join(map(str, g))])
     TNs = pd.DataFrame(TNs, columns=['region', 'GT', 'status', 'deltas'])
 
-    sub0 = TNs[TNs['status'].isin(["EXP", "CON"])]
-    sub1 = TNs[TNs['status'] == 'REF'].sample(3000, random_state=1)
+    print(TNs['status'].value_counts())
+    # Can only benchmark homozygous because of the phased calling of the pipeline
+
+    possible_TNs = TNs[TNs['GT'] == 'HOM']
+    print(possible_TNs['status'].value_counts())
+    sub0 = possible_TNs[possible_TNs['status'].isin(["EXP", "CON"])]
+    sub1 = possible_TNs[possible_TNs['status'] == 'REF'].sample(3000, random_state=1)
     # There are none
     #sub2 = TNs[TNs['status'] == 'BAL'].sample(600, random_state=1)
     TNs_sub = pd.concat([sub0, sub1])
@@ -181,11 +183,33 @@ if __name__ == '__main__':
     TNs_sub = TNs_sub.reindex(columns=['chrom', 'start', 'end', 'GT', 'status', 'deltas'])
 
     TNs_sub.to_csv("MIMS.TrueNegative.TRRegions.tsv", sep='\t', index=False)
+    
+    to_drop = set(TNs['region'])
+
+    # Drop trivial regions here, so they're never sent to a worker
+    tasks = [
+        (region, seq_dict)
+        for region, seq_dict in haps.items()
+        if region not in to_drop and should_check(seq_dict)
+        ]#[:100]
+
+    print("Checking", len(tasks), "regions")
+    
+    # Drop this to skip, but load
+    results = thread_map(
+        partial(process_region, m_name='unk'),
+        tasks,
+        max_workers=N_WORKERS,
+        #chunksize=max(1, len(tasks) // (N_WORKERS * 20)),
+    )
+    data = pd.DataFrame([row for rows in results for row in rows])
+    data.to_csv("MIMS.TR.bench_loci.tsv.gz", sep='\t', index=False)
+    #data = pd.read_csv("MIMS.TR.bench_loci.tsv.gz", sep='\t')
+
 
     # Make True Positive Regions
     # Filtering the sites to find those that are reasonable true-positives in the benchmark
     # This will create a per-locus baseline with an expected somatic VAF
-
     parts = []
     data['sample'] = data['sample'] + '_' + data['haplotype'].astype(str)
     for g, sub in data.groupby(['region', 'sub_region']):
@@ -219,7 +243,7 @@ if __name__ == '__main__':
     benchmark['motif'] = data[k].sort_values(by=k).drop_duplicates(subset=k[:-1]).set_index(k[:-1])['motif']
 
     # Record the germline status
-    benchmark['homozygous'] = benchmark['HG005.H1_1'] == benchmark['HG005.H1_2']
+    benchmark['homozygous'] = benchmark['HG005_1'] == benchmark['HG005_2']
 
     samps = [_ for _ in benchmark.columns if _[0] == 'H']
 
@@ -241,14 +265,14 @@ if __name__ == '__main__':
 
     # For all non HG005, we want the hap VAF
     LV = [_ for _ in samps if not _.startswith('HG005')]
-    HAP_VAF = np.array([props[_.split('.')[0]] / 2 for _ in LV])
+    HAP_VAF = np.array([props[_.split('_')[0]] / 2 for _ in LV])
 
     vafs = []
     for _, row in benchmark.iterrows():
         # The LowVaf Sample isn't equal to either germline copy number
-        presence = (row[LV] != row['HG005.H1_1']) & (row[LV] != row['HG005.H1_2'])
+        presence = (row[LV] != row['HG005_1']) & (row[LV] != row['HG005_2'])
 
-        A = row[['HG005.H1_1', 'HG005.H1_2']].values
+        A = row[['HG005_1', 'HG005_2']].values
         B = row[LV].values
         # Get the delta relative to the closest germline length of each sample
         # Shape (len(B), len(A)): signed distance from each B[i] to each A[j]
