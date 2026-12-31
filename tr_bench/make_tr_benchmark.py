@@ -317,6 +317,19 @@ if __name__ == '__main__':
     # And since the HapMap artificial mix doesn't actually reflect haplotypes, we can't use them
     benchmark = benchmark[benchmark['homozygous']]
 
-    # Now mark any where the difference of the LowVaf samples isn't at least a net 10bp change.
+    # Formatting
+    benchmark.drop(columns=['homozygous', 'is_variable', 'has_variability', 'homopolymer',
+                     'pass_region', 'non_na', 'sub_region', 'is_single_motif', 'max_cn_delta'], inplace=True)
+    benchmark = (
+        benchmark.reindex(columns=['chrom', 'start', 'end', 'motif', 'soma_vaf', 'soma_min',
+                            'soma_median', 'soma_max', 'all_vaf', 'ref_0', 'HG005_1', 'HG005_2',
+                            'HG002_1', 'HG002_2', 'HG00438_1', 'HG00438_2',  'HG02257_1',
+                            'HG02257_2', 'HG02486_1', 'HG02486_2', 'HG02622_1', 'HG02622_2'])
+        .rename(columns={'ref_0': 'ref'})
+        .sort_values(by=['chrom', 'start', 'end'])
+        .round({_:2 for _ in tp.columns if _.startswith('HG') or _.startswith('soma_m') or _ == 'ref'})
+    )
+
+
     benchmark.to_csv("MIMS.TruePositive.TRRegions.tsv", sep='\t')
 
