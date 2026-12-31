@@ -125,21 +125,10 @@ def should_check(seqs):
     is_homozygous = len(keys) == 2 and len(seqs[keys[0]]) == len(seqs[keys[1]])
     return size_change and is_homozygous
 
-if __name__ == '__main__':
-    reference = "/Users/English/code/references/grch38/GRCh38_1kg_mainchrs.fa"
-    regions = parse_regions("/Users/English/code/SMaHT_MIMS/tr_bench/bench_regions.bed")
-    # Take the original alignments
-    vcfs = ["smaht.single.nophab.vcf.gz"]
-
-
-    vcf2hap = VCFtoHaplotypes(reference, vcfs)
-    vcf2hap.set_regions(regions, buff=0)
-    # For re-running, switch comments below
-    haps = vcf2hap.build_all()
-    joblib.dump(haps, 'haps.jl')
-    #haps = joblib.load('haps.jl')
-
+def make_TNs(haps):
+    """
     # Make True Negative Regions
+    """
     TNs = []
     for k, v in haps.items():
         germ_l = set()
@@ -183,30 +172,9 @@ if __name__ == '__main__':
     TNs_sub = TNs_sub.reindex(columns=['chrom', 'start', 'end', 'GT', 'status', 'deltas'])
 
     TNs_sub.to_csv("MIMS.TrueNegative.TRRegions.tsv", sep='\t', index=False)
-    
-    to_drop = set(TNs['region'])
-
-    # Drop trivial regions here, so they're never sent to a worker
-    tasks = [
-        (region, seq_dict)
-        for region, seq_dict in haps.items()
-        if region not in to_drop and should_check(seq_dict)
-        ]#[:100]
-
-    print("Checking", len(tasks), "regions")
-    
-    # Drop this to skip, but load
-    results = thread_map(
-        partial(process_region, m_name='unk'),
-        tasks,
-        max_workers=N_WORKERS,
-        #chunksize=max(1, len(tasks) // (N_WORKERS * 20)),
-    )
-    data = pd.DataFrame([row for rows in results for row in rows])
-    data.to_csv("MIMS.TR.bench_loci.tsv.gz", sep='\t', index=False)
-    #data = pd.read_csv("MIMS.TR.bench_loci.tsv.gz", sep='\t')
-
-
+    return TNs
+ 
+def make_TPs(data):
     # Make True Positive Regions
     # Filtering the sites to find those that are reasonable true-positives in the benchmark
     # This will create a per-locus baseline with an expected somatic VAF
@@ -332,4 +300,45 @@ if __name__ == '__main__':
 
 
     benchmark.to_csv("MIMS.TruePositive.TRRegions.tsv", sep='\t')
+
+if __name__ == '__main__':
+    reference = "/Users/English/code/references/grch38/GRCh38_1kg_mainchrs.fa"
+    regions = parse_regions("/Users/English/code/SMaHT_MIMS/tr_bench/bench_regions.bed")
+    # Take the original alignments
+    vcf = "smaht.single.nophab.vcf.gz"
+
+
+    vcf2hap = VCFtoHaplotypes(reference, [vcf])
+    vcf2hap.set_regions(regions, buff=0)
+    # For re-running, switch comments below
+    haps = vcf2hap.build_all()
+    joblib.dump(haps, 'haps.jl')
+    #haps = joblib.load('haps.jl')
+
+    TNs = make_TNs(haps)
+    to_drop = set(TNs['region'])
+    
+    # Process the regions
+    # Drop trivial regions here, so they're never sent to a worker
+    tasks = [
+        (region, seq_dict)
+        for region, seq_dict in haps.items()
+        if region not in to_drop and should_check(seq_dict)
+        ]#[:100]
+
+    print("Checking", len(tasks), "regions")
+    
+    results = thread_map(
+        partial(process_region, m_name='unk'),
+        tasks,
+        max_workers=N_WORKERS,
+        #chunksize=max(1, len(tasks) // (N_WORKERS * 20)),
+    )
+    data = pd.DataFrame([row for rows in results for row in rows])
+    # Drop this to skip, but load
+    data.to_csv("MIMS.TR.bench_loci.tsv.gz", sep='\t', index=False)
+    
+    # Select TPs
+    make_TPs(data)
+
 
